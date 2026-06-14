@@ -146,6 +146,32 @@ print('All dependencies OK')
     --device cuda:0
 ```
 
+### Auto-tune Ollama's MoE CPU-offload (`num_cpu_moe`)
+
+A separate, self-contained tool that finds the best number of MoE expert layers to
+keep on the CPU for a given model, GPU, and context length — the value you'd pass to
+`llama-server --n-cpu-moe` (exposed in Ollama as `num_cpu_moe`, see
+[ollama/ollama#16688](https://github.com/ollama/ollama/pull/16688)).
+
+Throughput and VRAM are both monotonic in this number, so the optimum is simply *the
+lowest offload that still fits in VRAM*. The tuner binary-searches that OOM cliff
+(~6 model loads) instead of grid-sweeping, and accounts for the fact that the optimal
+value rises with context length (a bigger KV cache crowds out GPU-resident experts).
+
+```bash
+# tune one model at one context (drives the bundled Ollama llama-server directly)
+~/.venv/bin/python3 autotune_ncmoe.py --model gemma4-26b-offload --ctx 8192
+
+# sweep several MoE models across contexts
+~/.venv/bin/python3 autotune_matrix.py \
+    --models qwen3:30b-a3b mixtral:8x7b deepseek-v2:16b \
+    --contexts 4096 8192 16384 32768
+```
+
+`bench_ncmoe.py` is the lower-level benchmark that measures decode tok/s and VRAM for
+a baseline-vs-`--n-cpu-moe` sweep. On an 8 GB RTX 2070, picking the value this way was
+~15% faster decode than Ollama's default whole-layer auto-offload.
+
 ## How It Works
 
 ### Architecture Overview
@@ -217,6 +243,9 @@ faster_gemma/
 ├── offloaded_model.py     # Custom forward pass with offloading
 ├── run.py                 # CLI inference entry point
 ├── benchmark.py           # Performance measurement
+├── autotune_ncmoe.py      # Auto-tune Ollama num_cpu_moe (binary-search the OOM cliff)
+├── autotune_matrix.py     # Sweep the tuner across models x context lengths
+├── bench_ncmoe.py         # Baseline-vs--n-cpu-moe decode/VRAM benchmark
 ├── requirements.txt       # Python dependencies
 └── tests/
     ├── test_memory_manager.py   # Property-based tests for DMA transfers
